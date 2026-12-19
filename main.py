@@ -150,6 +150,7 @@ class Idle:
             "details": "SavageCloud",
             "state": "Exploring SoundCloud...",
             "large_image": IDLE_IMAGE,
+            "large_text": "SavageCloud",
             "start": int(self.start * 1000),
         }
 
@@ -171,6 +172,7 @@ class Paused:
             "details": "SavageCloud",
             "state": clean_text(self.track.title, 128 - len(suffix)) + suffix,
             "large_image": IDLE_IMAGE,
+            "large_text": "SavageCloud",
             "start": int(self.start * 1000),
         }
         if self.track.url:
@@ -393,7 +395,7 @@ class DirectRPC:
         for field in ("details", "state", "details_url", "state_url"):
             if options.get(field):
                 activity[field] = options[field]
-        assets = {key: options[key] for key in ("large_image", "large_url", "small_image", "small_text") if options.get(key)}
+        assets = {key: options[key] for key in ("large_image", "large_text", "large_url", "small_image", "small_text") if options.get(key)}
         if assets:
             activity["assets"] = assets
         timestamps = {key: options[key] for key in ("start", "end") if key in options}
@@ -424,7 +426,7 @@ def main():
         return
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    print("SavageCloud v2.1 | Waiting for SoundCloud and Discord...\n[Bridge] 127.0.0.1:18745 ready", flush=True)
+    print("SavageCloud v2.2 | Waiting for SoundCloud and Discord...\n[Bridge] 127.0.0.1:18745 ready", flush=True)
     rpc = None
     published = None
     force_sync = False
