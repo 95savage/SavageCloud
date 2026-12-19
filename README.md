@@ -1,13 +1,14 @@
 # SavageCloud — SoundCloud Rich Presence
 [Download the latest release](https://github.com/95savage/SavageCloud/releases/latest)
 
-Show what you are listening to on SoundCloud in Discord. SavageCloud v2.4 targets the Windows desktop Discord client (classic and Phoenix), normal SoundCloud tabs and installed SoundCloud web apps (PWAs). It runs on demand, with no permanent service or Windows startup entry. Setup installs only the files it needs in `%LOCALAPPDATA%\SavageCloud`, allowing you to remove the original download.
+Show what you are listening to on SoundCloud in Discord. SavageCloud v2.5 targets the Windows desktop Discord client (classic and Phoenix), normal SoundCloud tabs and installed SoundCloud web apps (PWAs). It runs on demand, with no permanent service or Windows startup entry. Setup installs only the files it needs in `%LOCALAPPDATA%\SavageCloud`, allowing you to remove the original download.
 
 ## Features
 
 - Listening activity with track title, artist, cover and progress. Track and artist names link to their SoundCloud pages when available.
 - Click the track cover to open the song; click the small SavageCloud logo to visit this repository.
 - When paused (up to 10 minutes) or exploring SoundCloud, click the large SavageCloud logo or the SavageCloud title to visit this repository.
+- Consecutive plays of the same track are counted from observed progress. Starting on play 3, SavageCloud displays `×3 on repeat`, then `×4 on repeat`, etc. Changing tracks resets the streak; pausing does not. On Phoenix the count is sent as the cover caption (which can render beneath the artist); on classic Discord it is appended to the artist because there is no independent third text field. A replay requires observed progress through most of the previous play and a near-end to near-start transition; rapid scrubbing is not counted as a normal replay. Counts are per SoundCloud tab and last for that session.
 - A **Download SavageCloud** button on every activity links to the latest release. Depending on Discord client/version the button may appear only in the full profile; older RPC clients may reject it.
 - Preserves the session timer, clears activity when the last SoundCloud tab closes, and reconnects if Discord restarts.
 - Classic Discord receives the large-logo tooltip; Phoenix and unidentified clients use a compact layout by default because Phoenix can render that tooltip as a duplicate third line. The small logo always includes hover text in the full payload.
@@ -17,7 +18,7 @@ Show what you are listening to on SoundCloud in Discord. SavageCloud v2.4 target
 
 - Windows 10 or 11.
 - [Python 3.14 for Windows](https://www.python.org/downloads/), with the Python launcher (`py`).
-- A logged-in **desktop Discord app** (the Discord web client cannot receive local RPC). Official Discord is the primary protocol target; Phoenix is supported via compatibility mode. End-to-end validation on Windows is still needed for v2.4.
+- A logged-in **desktop Discord app** (the Discord web client cannot receive local RPC). Official Discord is the primary protocol target; Phoenix is supported via compatibility mode. End-to-end validation on Windows is still needed for v2.5.
 - A supported browser and the SavageCloud extension in the same profile where SoundCloud runs.
 
 ## Install (once)

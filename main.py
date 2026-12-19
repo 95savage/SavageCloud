@@ -12,7 +12,7 @@ import json
 import math
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit, urlunsplit
 
@@ -92,6 +92,7 @@ class Track:
     duration: float | None
     received: float
     wall_time: float
+    repeat_count: int = 1
 
     @classmethod
     def read(cls, item):
@@ -114,7 +115,7 @@ class Track:
 
     @property
     def identity(self):
-        return self.url, self.title, self.artist, self.artist_url, self.artwork, self.duration
+        return self.url, self.title, self.artist, self.artist_url, self.artwork, self.duration, self.repeat_count
 
     @property
     def start(self):
@@ -141,6 +142,8 @@ class Track:
             result["small_image"] = SMALL_IMAGE
             result["small_text"] = "SavageCloud"
             result["small_url"] = PROJECT_URL
+        if self.repeat_count >= 3:
+            result["repeat_text"] = f"×{self.repeat_count} on repeat"
         if self.start is not None and self.duration is not None:
             result["start"] = int(self.start * 1000)
             result["end"] = int((self.start + self.duration) * 1000)
@@ -198,6 +201,61 @@ class Paused:
         return result
 
 
+def same_song(a, b):
+    if a.url and b.url:
+        first, second = urlsplit(a.url), urlsplit(b.url)
+        return first.path.rstrip("/") == second.path.rstrip("/") and (
+            (first.hostname or "").removeprefix("www.") == (second.hostname or "").removeprefix("www."))
+    return (a.title, a.artist) == (b.title, b.artist)
+
+
+class RepeatStreak:
+    """Count successive plays from observed playback, not repeated heartbeats."""
+    def __init__(self):
+        self.last = None
+        self.count = 1
+        self.covered = 0.0
+        self.paused = False
+
+    def observe(self, track):
+        prev = self.last
+        if prev is None or not same_song(prev, track):
+            self.count = 1
+            self.covered = 0.0
+        elif (prev.position is not None and track.position is not None
+              and prev.duration is not None and track.duration is not None
+              and abs(prev.duration - track.duration) <= 3):
+            duration = track.duration
+            delta = track.position - prev.position
+            elapsed = max(0.0, track.received - prev.received)
+            # Tolerate polling/whole-second timestamp rounding at the loop boundary.
+            edge = min(10.0, max(2.5, duration * 0.06))
+            wrapped = (delta < -max(2.0, duration * 0.4)
+                       and prev.position >= duration - edge
+                       and track.position <= edge)
+            if wrapped:
+                # Require observed playback across most of the last pass.
+                # This avoids counting a typical seek-to-end/seek-to-start.
+                if self.covered >= duration * 0.65:
+                    self.count += 1
+                self.covered = track.position if track.position <= edge else 0.0
+            elif delta > 0:
+                plausible = (3.0 if self.paused else elapsed * 1.5 + 2.0)
+                if delta <= plausible and (elapsed <= 20 or self.paused):
+                    self.covered += delta
+                else:
+                    self.covered = 0.0
+            elif delta < -2:
+                self.covered = 0.0
+        # Keep the last valid sample across occasional missing DOM timestamps,
+        # but never infer a completed pass solely from missing data.
+        if (prev is None or not same_song(prev, track)
+                or (track.position is not None and track.duration is not None)):
+            self.last = track
+        self.paused = False
+        return replace(track, repeat_count=self.count)
+
+
 class MediaStore:
     def __init__(self):
         self.lock = threading.Lock()
@@ -205,6 +263,7 @@ class MediaStore:
         self.open_sources = {}
         self.last_played = {}
         self.paused = {}
+        self.repeats = {}
         self.session_start = None
 
     def _prune(self, now):
@@ -216,6 +275,8 @@ class MediaStore:
                             if key in self.open_sources}
         self.paused = {key: value for key, value in self.paused.items()
                        if key in self.open_sources}
+        self.repeats = {key: value for key, value in self.repeats.items()
+                        if key in self.open_sources}
         if not self.open_sources:
             self.session_start = None
 
@@ -231,6 +292,7 @@ class MediaStore:
                 self.sources.pop(source, None)
                 self.last_played.pop(source, None)
                 self.paused.pop(source, None)
+                self.repeats.pop(source, None)
                 if not self.open_sources:
                     self.session_start = None
                 return
@@ -241,11 +303,14 @@ class MediaStore:
             if item.get("event") == "lease":
                 return
             if track:
+                track = self.repeats.setdefault(source, RepeatStreak()).observe(track)
                 self.sources[source] = track
                 self.last_played[source] = track
                 self.paused.pop(source, None)
             elif item.get("playing") is False and not str(item.get("diagnostic", "")).startswith("reader error"):
                 self.sources.pop(source, None)
+                if source in self.repeats:
+                    self.repeats[source].paused = True
                 if source in self.last_played and source not in self.paused:
                     self.paused[source] = Paused(self.last_played[source], self.session_start, now)
 
@@ -495,6 +560,16 @@ class DirectRPC:
                 activity[field] = options[field]
         assets = {key: options[key] for key in ("large_image", "large_text", "large_url", "small_image", "small_text", "small_url")
                   if options.get(key) and (self.payload_level < 2 or not key.endswith("_url"))}
+        repeat_text = options.get("repeat_text")
+        if repeat_text:
+            if self.client_kind == "classic":
+                suffix = " · " + repeat_text
+                artist = clean_text(activity.get("state"), 128 - len(suffix))
+                activity["state"] = artist + suffix if artist else repeat_text
+            else:
+                # Phoenix renders this asset caption below the artist. On
+                # unidentified clients the field may instead be a tooltip.
+                assets["large_text"] = repeat_text
         if assets:
             activity["assets"] = assets
         if self.payload_level < 3:
@@ -543,7 +618,7 @@ def main():
         return
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    print("SavageCloud v2.4 | Waiting for SoundCloud and Discord...\n[Bridge] 127.0.0.1:18745 ready", flush=True)
+    print("SavageCloud v2.5 | Waiting for SoundCloud and Discord...\n[Bridge] 127.0.0.1:18745 ready", flush=True)
     rpc = None
     published = None
     force_sync = False
