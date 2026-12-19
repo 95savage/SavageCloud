@@ -17,6 +17,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit, urlunsplit
 
 CLIENT_ID = "1573318538976952443"
+PROJECT_URL = "https://github.com/95savage/SavageCloud"
+SETTINGS_PATH = Path(__file__).resolve().with_name("settings.json")
 HOST, PORT = "127.0.0.1", 18745
 BRIDGE_KEY = "sc-9ef147c78f594b6cb673ab4034d1aa49"
 SMALL_IMAGE = "savagecloud_logo"
@@ -116,7 +118,7 @@ class Track:
     def start(self):
         return None if self.position is None else self.wall_time - self.position
 
-    def options(self, activity_type):
+    def options(self, activity_type, large_logo_tooltip=True):
         result = {"activity_type": activity_type, "details": self.title}
         if self.artist:
             result["state"] = self.artist
@@ -124,12 +126,19 @@ class Track:
                 result["state_url"] = self.artist_url
         if self.url:
             result["details_url"] = self.url
-            result["large_url"] = self.url
-        if self.artwork or FALLBACK_IMAGE:
-            result["large_image"] = self.artwork or FALLBACK_IMAGE
+        if self.artwork:
+            result["large_image"] = self.artwork
+            if self.url:
+                result["large_url"] = self.url
+        elif FALLBACK_IMAGE:
+            result["large_image"] = FALLBACK_IMAGE
+            result["large_url"] = PROJECT_URL
+            if large_logo_tooltip:
+                result["large_text"] = "SavageCloud"
         if SMALL_IMAGE:
             result["small_image"] = SMALL_IMAGE
             result["small_text"] = "SavageCloud"
+            result["small_url"] = PROJECT_URL
         if self.start is not None and self.duration is not None:
             result["start"] = int(self.start * 1000)
             result["end"] = int((self.start + self.duration) * 1000)
@@ -144,15 +153,19 @@ class Idle:
     def identity(self):
         return ("idle",)
 
-    def options(self, activity_type):
-        return {
+    def options(self, activity_type, large_logo_tooltip=True):
+        result = {
             "activity_type": activity_type,
             "details": "SavageCloud",
+            "details_url": PROJECT_URL,
             "state": "Exploring SoundCloud...",
             "large_image": IDLE_IMAGE,
-            "large_text": "SavageCloud",
+            "large_url": PROJECT_URL,
             "start": int(self.start * 1000),
         }
+        if large_logo_tooltip:
+            result["large_text"] = "SavageCloud"
+        return result
 
 
 @dataclass(frozen=True)
@@ -165,16 +178,19 @@ class Paused:
     def identity(self):
         return ("paused", self.track.title, self.track.url)
 
-    def options(self, activity_type):
+    def options(self, activity_type, large_logo_tooltip=True):
         suffix = " — On pause..."
         result = {
             "activity_type": activity_type,
             "details": "SavageCloud",
+            "details_url": PROJECT_URL,
             "state": clean_text(self.track.title, 128 - len(suffix)) + suffix,
             "large_image": IDLE_IMAGE,
-            "large_text": "SavageCloud",
+            "large_url": PROJECT_URL,
             "start": int(self.start * 1000),
         }
+        if large_logo_tooltip:
+            result["large_text"] = "SavageCloud"
         if self.track.url:
             result["state_url"] = self.track.url
         return result
@@ -304,6 +320,70 @@ def changed(old, new):
     return abs(old.start - new.start) > 3.5
 
 
+def load_settings():
+    try:
+        settings = json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
+        if isinstance(settings, dict):
+            return settings
+    except (OSError, ValueError):
+        pass
+    return {}
+
+
+def classify_discord_path(path):
+    # Discord's Phoenix and Electron builds may have the same executable name.
+    # Use the installation path, not the name alone. Unknown is conservative.
+    parts = str(path or "").replace("/", "\\").lower().split("\\")
+    if any("phoenix" in part for part in parts):
+        return "phoenix"
+    if parts[-1] in ("discord.exe", "discordcanary.exe", "discordptb.exe", "discorddevelopment.exe") and any(part.startswith("app-") for part in parts):
+        return "classic"
+    return "unknown"
+
+
+def pipe_server_image(transport):
+    """Read only the executable path of the local RPC pipe server, if available."""
+    if os.name != "nt":
+        return ""
+    try:
+        import ctypes
+        from ctypes import wintypes
+        pipe = transport.get_extra_info("pipe")
+        if pipe is None:
+            return ""
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.GetNamedPipeServerProcessId.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.ULONG)]
+        kernel.GetNamedPipeServerProcessId.restype = wintypes.BOOL
+        kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel.OpenProcess.restype = wintypes.HANDLE
+        kernel.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
+        kernel.QueryFullProcessImageNameW.restype = wintypes.BOOL
+        kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel.CloseHandle.restype = wintypes.BOOL
+        pid = wintypes.ULONG()
+        if not kernel.GetNamedPipeServerProcessId(pipe.fileno(), ctypes.byref(pid)):
+            return ""
+        process = kernel.OpenProcess(0x1000, False, pid.value)  # QUERY_LIMITED_INFORMATION
+        if not process:
+            return ""
+        try:
+            capacity = wintypes.DWORD(32768)
+            buffer = ctypes.create_unicode_buffer(capacity.value)
+            if kernel.QueryFullProcessImageNameW(process, 0, buffer, ctypes.byref(capacity)):
+                return buffer.value
+        finally:
+            kernel.CloseHandle(process)
+    except (OSError, AttributeError, TypeError, ValueError):
+        pass
+    return ""
+
+
+class RPCRejected(RuntimeError):
+    def __init__(self, code, message):
+        super().__init__(f"RPC ERROR {code}: {message}")
+        self.code = code
+
+
 class DirectRPC:
     """Discord IPC using the native Windows Proactor pipe transport."""
 
@@ -312,6 +392,19 @@ class DirectRPC:
         self.loop = asyncio.new_event_loop()
         self.reader = self.writer = None
         self.pipe = None
+        settings = load_settings()
+        mode = settings.get("discord_client", "auto")
+        self.mode = mode if mode in ("auto", "classic", "phoenix") else "auto"
+        self.tooltip_override = settings.get("large_logo_tooltip", "auto")
+        self.client_kind = "unknown"
+        self.payload_level = 0
+
+    @property
+    def large_logo_tooltip(self):
+        # Phoenix currently renders large_text as a third row in this layout.
+        if isinstance(self.tooltip_override, bool):
+            return self.tooltip_override
+        return self.client_kind == "classic"
 
     async def _send(self, opcode, data):
         raw = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
@@ -339,7 +432,7 @@ class DirectRPC:
                     continue
                 if data.get("evt") == "ERROR" and (nonce is None or data.get("nonce") == nonce):
                     info = data.get("data") or {}
-                    raise RuntimeError(f"RPC ERROR {info.get('code')}: {info.get('message')}")
+                    raise RPCRejected(info.get("code"), info.get("message"))
                 if nonce is None and data.get("evt") == "READY":
                     return data
                 if nonce is not None and data.get("nonce") == nonce:
@@ -372,6 +465,7 @@ class DirectRPC:
                 await self._send(0, {"v": 1, "client_id": self.client_id})
                 await self._expect()
                 self.pipe = i
+                self.client_kind = self.mode if self.mode != "auto" else classify_discord_path(pipe_server_image(transport))
                 return
             except Exception as exc:
                 # Skip absent pipes, but distinguish an opened pipe whose handshake fails.
@@ -390,18 +484,37 @@ class DirectRPC:
                               "nonce": nonce})
         await self._expect(nonce)
 
-    def update(self, **options):
-        activity = {"type": int(options.get("activity_type", 2)), "status_display_type": 0}
+    def build_activity(self, options):
+        activity = {"type": int(options.get("activity_type", 2))}
+        if self.payload_level == 0:
+            activity["status_display_type"] = 0
         for field in ("details", "state", "details_url", "state_url"):
-            if options.get(field):
+            if options.get(field) and (self.payload_level < 2 or not field.endswith("_url")):
                 activity[field] = options[field]
-        assets = {key: options[key] for key in ("large_image", "large_text", "large_url", "small_image", "small_text") if options.get(key)}
+        assets = {key: options[key] for key in ("large_image", "large_text", "large_url", "small_image", "small_text", "small_url")
+                  if options.get(key) and (self.payload_level < 2 or not key.endswith("_url"))}
         if assets:
             activity["assets"] = assets
-        timestamps = {key: options[key] for key in ("start", "end") if key in options}
+        # Classic Discord RPC uses epoch seconds. Phoenix has been observed
+        # working with the previous millisecond payload, retained for it.
+        divisor = 1000 if self.client_kind == "classic" else 1
+        timestamps = {key: int(options[key] // divisor) for key in ("start", "end") if key in options}
         if timestamps:
             activity["timestamps"] = timestamps
-        self.loop.run_until_complete(self._activity(activity))
+        return activity
+
+    def update(self, **options):
+        while True:
+            try:
+                self.loop.run_until_complete(self._activity(self.build_activity(options)))
+                return
+            except RPCRejected as exc:
+                # Older clients can reject newer optional fields. Negotiate
+                # a reduced payload only after an explicit validation error.
+                if str(exc.code) != "4000" or self.payload_level >= 2:
+                    raise
+                self.payload_level += 1
+                print(f"[Discord] Activity compatibility level {self.payload_level}: {exc}", flush=True)
 
     def clear(self):
         self.loop.run_until_complete(self._activity(None))
@@ -426,7 +539,7 @@ def main():
         return
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    print("SavageCloud v2.2 | Waiting for SoundCloud and Discord...\n[Bridge] 127.0.0.1:18745 ready", flush=True)
+    print("SavageCloud v2.3 | Waiting for SoundCloud and Discord...\n[Bridge] 127.0.0.1:18745 ready", flush=True)
     rpc = None
     published = None
     force_sync = False
@@ -457,7 +570,7 @@ def main():
                     last_write = -100.0
                     published = None
                     force_sync = True
-                    print(f"[Discord] Connected | discord-ipc-{rpc.pipe}", flush=True)
+                    print(f"[Discord] Connected | discord-ipc-{rpc.pipe} | client={rpc.client_kind}", flush=True)
                 except Exception as exc:
                     if rpc is not None:
                         try:
@@ -476,7 +589,7 @@ def main():
                 if should_write and (current is None or now - last_write >= MIN_UPDATE_INTERVAL):
                     try:
                         if current:
-                            rpc.update(**current.options(2))
+                            rpc.update(**current.options(2, rpc.large_logo_tooltip))
                             if isinstance(current, Idle):
                                 print("[Idle] Exploring SoundCloud...", flush=True)
                             elif isinstance(current, Paused):
