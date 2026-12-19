@@ -1,0 +1,47 @@
+{
+  "manifest_version": 3,
+  "name": "SavageCloud Bridge",
+  "version": "2.0.0",
+  "description": "Connects SoundCloud playback with SavageCloud. Click the extension for diagnostics.",
+  "permissions": [
+    "storage",
+    "alarms",
+    "nativeMessaging"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1/*",
+    "https://soundcloud.com/*",
+    "https://www.soundcloud.com/*"
+  ],
+  "background": {
+    "service_worker": "worker.js"
+  },
+  "action": {
+    "default_popup": "status.html",
+    "default_title": "SavageCloud Status"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://soundcloud.com/*",
+        "https://www.soundcloud.com/*"
+      ],
+      "js": [
+        "media.js"
+      ],
+      "world": "MAIN",
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://soundcloud.com/*",
+        "https://www.soundcloud.com/*"
+      ],
+      "js": [
+        "player.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA/QbV+V8YdF6SWq7iA3Xs9qXl8FOf0lFddUKFBgiVGRUAJrK/ruYVLTunx4x9j+gBLN0pFwls+4tcvjCMffE0JDNN5gQxIhGOQsmPPBu6obsoy8amJRADQdYEvTonRA2nKNhWlTSm17sRCW6q75+GaNghPYPriq3vPgLwKbfn72DCjUbKeIdkuGseQQ48KV+eJMh45D4lyhMc5Eex/NyTakD3TGWMji+EIDxBkPZ+BZdEh6sA6sJl4gQQOq4BBckdV+Fk9KhAWLltGq/A8DDGbUcL+v/jn3EZZd8/zjzMGVT54DGnMCnxAK8s9TxRmN9IIQtjOZ7afnHJQWxAE0xyqwIDAQAB"
+}

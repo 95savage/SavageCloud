@@ -1,0 +1,6 @@
+__pycache__/
+*.py[cod]
+*.log
+native_host.json
+stop.request
+.env
