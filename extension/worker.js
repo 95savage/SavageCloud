@@ -1,3 +1,4 @@
+const api = globalThis.browser || globalThis.chrome;
 const key = "sc-9ef147c78f594b6cb673ab4034d1aa49";
 const endpoint = "http://127.0.0.1:18745/presence";
 const known = new Map();
@@ -19,13 +20,28 @@ async function sendHTTP(data) {
 let starting = null;
 async function ensureHost() {
   if (!starting) {
-    starting = chrome.runtime.sendNativeMessage("com.savagecloud.launcher", {action:"start"})
+    starting = api.runtime.sendNativeMessage("com.savagecloud.launcher", {action:"start"})
       .catch(err => ({ok:false,error:err.message}))
       .finally(() => {starting=null;});
   }
   return starting;
 }
+let instancePromise;
+function getInstance() {
+  if (!instancePromise) {
+    instancePromise = (async () => {
+      const {instanceId} = await api.storage.local.get("instanceId");
+      if (instanceId && /^[0-9a-f-]{36}$/i.test(instanceId)) return instanceId;
+      const id = crypto.randomUUID();
+      await api.storage.local.set({instanceId:id});
+      return id;
+    })().catch(err => {instancePromise=null; throw err;});
+  }
+  return instancePromise;
+}
 async function post(data) {
+  // Tab IDs are local to each browser/profile. Keep their leases independent.
+  if (data.source !== "health") data = {...data, source: (await getInstance()) + ":" + data.source};
   const first = await sendHTTP(data);
   if (first.startsWith("OK")) return first;
   if (data.source === "health" || data.event === "close") return first;
@@ -50,13 +66,13 @@ async function scan() {
   scanning=true;
   try {
     // Discover ordinary SoundCloud tabs and installed-app tabs.
-    const tabs=await chrome.tabs.query({});
+    const tabs=await api.tabs.query({});
     for(const tab of tabs) if(isSoundCloud(tab.url)) mark(tab);
     const visible=new Map(tabs.map(tab=>[tab.id,tab]));
     await Promise.all([...known].map(async ([id, info])=>{
       let tab=visible.get(id);
       if(!tab) {
-        try {tab=await chrome.tabs.get(id);}
+        try {tab=await api.tabs.get(id);}
         catch (_) {await close(id,"tab closed");return;}
       }
       if(tab.url && !isSoundCloud(tab.url)) {
@@ -64,7 +80,7 @@ async function scan() {
       }
       const winId=tab.windowId ?? info.windowId;
       if(Number.isInteger(winId)&&winId>=0) {
-        try {await chrome.windows.get(winId);}
+        try {await api.windows.get(winId);}
         catch (_) {await close(id,"window closed");return;}
       }
       if(!known.has(id)) return;
@@ -74,7 +90,7 @@ async function scan() {
   } catch (e) { console.warn("[SavageCloud] Window scan:",e.message); }
   finally {scanning=false;}
 }
-chrome.runtime.onMessage.addListener((msg,sender,respond)=>{
+api.runtime.onMessage.addListener((msg,sender,respond)=>{
   if(msg?.kind==="health") {
     post({source:"health",playing:false,diagnostic:"popup test"}).then(respond);
     return true;
@@ -93,26 +109,26 @@ chrome.runtime.onMessage.addListener((msg,sender,respond)=>{
   }
   (async()=>{
     const result=await post(data);
-    await chrome.storage.local.set({status:{time:Date.now(),title:track.title,artist:track.artist,playing:track.playing,diagnostic:track.diagnostic,result}});
+    await api.storage.local.set({status:{time:Date.now(),title:track.title,artist:track.artist,playing:track.playing,diagnostic:track.diagnostic,result}});
     respond({result});
   })().catch(err=>respond({result:String(err)}));
   return true;
 });
-chrome.tabs.onRemoved.addListener(id=>{
+api.tabs.onRemoved.addListener(id=>{
   if(known.has(id)) void close(id,"tab closed");
 });
-chrome.windows.onRemoved.addListener(windowId=>{
+api.windows.onRemoved.addListener(windowId=>{
   for(const [id,info] of known) if(info.windowId===windowId) void close(id,"window closed");
 });
-chrome.tabs.onUpdated.addListener((id,change,tab)=>{
+api.tabs.onUpdated.addListener((id,change,tab)=>{
   if(change.url) {
     if(isSoundCloud(change.url)) mark(tab);
     else if(known.has(id)) void close(id,"tab navigated away");
   }
 });
-chrome.alarms.onAlarm.addListener(alarm=>{if(alarm.name==="savcloud-liveness") void scan();});
-chrome.runtime.onStartup.addListener(()=>void scan());
-chrome.runtime.onInstalled.addListener(()=>void scan());
-void chrome.alarms.create("savcloud-liveness",{periodInMinutes:0.5});
+api.alarms.onAlarm.addListener(alarm=>{if(alarm.name==="savcloud-liveness") void scan();});
+api.runtime.onStartup.addListener(()=>void scan());
+api.runtime.onInstalled.addListener(()=>void scan());
+void api.alarms.create("savcloud-liveness",{periodInMinutes:0.5});
 void scan();
 setInterval(()=>void scan(),1800);

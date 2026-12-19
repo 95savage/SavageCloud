@@ -1,5 +1,6 @@
+const api = globalThis.browser || globalThis.chrome;
 async function refresh() {
-  const {status}=await chrome.storage.local.get("status");
+  const {status}=await api.storage.local.get("status");
   if (!status) return;
   const seconds=Math.round((Date.now()-status.time)/1000);
   document.getElementById("status").textContent =
@@ -8,7 +9,7 @@ async function refresh() {
 document.getElementById("test").onclick=async()=>{
   const result=document.getElementById("result");
   result.textContent="Проверка...";
-  try {result.textContent=await chrome.runtime.sendMessage({kind:"health"})||"Нет ответа";}
+  try {result.textContent=await api.runtime.sendMessage({kind:"health"})||"Нет ответа";}
   catch(e){result.textContent=e.message;}
 };
 refresh();setInterval(refresh,1000);

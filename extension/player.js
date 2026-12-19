@@ -1,4 +1,5 @@
 (() => {
+  const api = globalThis.browser || globalThis.chrome;
   const $ = (s,root=document) => root?.querySelector(s);
   const label = x => (x?.getAttribute("title") || x?.getAttribute("aria-label") || x?.textContent || "").trim();
   let pageMedia = {};
@@ -62,7 +63,7 @@
     let track;
     try {track=off?{playing:false,diagnostic:"page closed"}:collect();}
     catch(e){track={playing:false,diagnostic:"reader error: "+e.message};}
-    chrome.runtime.sendMessage({kind:"savagecloud",track}).then(r=>{
+    api.runtime.sendMessage({kind:"savagecloud",track}).then(r=>{
       if(r?.result&&!r.result.startsWith("OK")) console.warn("[SavageCloud]",r.result);
     }).catch(e=>console.warn("[SavageCloud]",e.message));
   }
@@ -70,4 +71,5 @@
   setInterval(()=>send(),1500);
   document.addEventListener("visibilitychange",()=>send());
   window.addEventListener("pagehide",()=>send(true));
+  window.addEventListener("pageshow",()=>send());
 })();

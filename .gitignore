@@ -2,5 +2,6 @@ __pycache__/
 *.py[cod]
 *.log
 native_host.json
+native_host_firefox.json
 stop.request
 .env
