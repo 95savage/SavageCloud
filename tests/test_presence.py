@@ -38,6 +38,20 @@ class PresenceTests(unittest.TestCase):
         self.assertEqual(main.classify_discord_path(r"C:\Users\user\AppData\Local\Discord\phoenix-1.0\Discord.exe"), "phoenix")
         self.assertEqual(main.classify_discord_path(""), "unknown")
 
+    def test_download_button(self):
+        rpc = main.DirectRPC(main.CLIENT_ID)
+        try:
+            for item in (self.track, main.Idle(time.time()), main.Paused(self.track, time.time(), time.monotonic())):
+                for level in (0, 1, 2, 3):
+                    rpc.payload_level = level
+                    activity = rpc.build_activity(item.options(2, False))
+                    if level < 3:
+                        self.assertEqual(activity["buttons"], [{"label": "Download SavageCloud", "url": main.PROJECT_URL + "/releases/latest"}])
+                    else:
+                        self.assertNotIn("buttons", activity)
+        finally:
+            rpc.close()
+
     def test_wire(self):
         rpc = main.DirectRPC(main.CLIENT_ID)
         try:

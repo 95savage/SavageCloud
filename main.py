@@ -18,6 +18,8 @@ from urllib.parse import urlsplit, urlunsplit
 
 CLIENT_ID = "1573318538976952443"
 PROJECT_URL = "https://github.com/95savage/SavageCloud"
+DOWNLOAD_URL = PROJECT_URL + "/releases/latest"
+DOWNLOAD_LABEL = "Download SavageCloud"
 SETTINGS_PATH = Path(__file__).resolve().with_name("settings.json")
 HOST, PORT = "127.0.0.1", 18745
 BRIDGE_KEY = "sc-9ef147c78f594b6cb673ab4034d1aa49"
@@ -495,6 +497,8 @@ class DirectRPC:
                   if options.get(key) and (self.payload_level < 2 or not key.endswith("_url"))}
         if assets:
             activity["assets"] = assets
+        if self.payload_level < 3:
+            activity["buttons"] = [{"label": DOWNLOAD_LABEL, "url": DOWNLOAD_URL}]
         # Classic Discord RPC uses epoch seconds. Phoenix has been observed
         # working with the previous millisecond payload, retained for it.
         divisor = 1000 if self.client_kind == "classic" else 1
@@ -511,7 +515,7 @@ class DirectRPC:
             except RPCRejected as exc:
                 # Older clients can reject newer optional fields. Negotiate
                 # a reduced payload only after an explicit validation error.
-                if str(exc.code) != "4000" or self.payload_level >= 2:
+                if str(exc.code) != "4000" or self.payload_level >= 3:
                     raise
                 self.payload_level += 1
                 print(f"[Discord] Activity compatibility level {self.payload_level}: {exc}", flush=True)
@@ -539,7 +543,7 @@ def main():
         return
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    print("SavageCloud v2.3 | Waiting for SoundCloud and Discord...\n[Bridge] 127.0.0.1:18745 ready", flush=True)
+    print("SavageCloud v2.4 | Waiting for SoundCloud and Discord...\n[Bridge] 127.0.0.1:18745 ready", flush=True)
     rpc = None
     published = None
     force_sync = False
