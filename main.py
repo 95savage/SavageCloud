@@ -24,7 +24,6 @@ DOWNLOAD_URL = PROJECT_URL + "/releases/latest"
 DOWNLOAD_LABEL = "Download SavageCloud"
 SETTINGS_PATH = Path(__file__).resolve().with_name("settings.json")
 WEEKLY_PATH = SETTINGS_PATH.with_name("weekly_artists.json")
-TOP_ARTIST_SUFFIX = " • #1 last week"
 HOST, PORT = "127.0.0.1", 18745
 BRIDGE_KEY = "sc-9ef147c78f594b6cb673ab4034d1aa49"
 SMALL_IMAGE = "savagecloud_logo"
@@ -38,6 +37,12 @@ MIN_UPDATE_INTERVAL = 5.0
 
 def clean_text(value, limit=128):
     return " ".join(value.split())[:limit] if isinstance(value, str) else ""
+
+
+def weekly_artist_suffix(weeks):
+    if weeks <= 0:
+        return ""
+    return " • #1 last week" if weeks == 1 else f" • #1 for {weeks} weeks"
 
 
 def safe_url(value, domains):
@@ -97,7 +102,7 @@ class Track:
     received: float
     wall_time: float
     repeat_count: int = 1
-    weekly_top: bool = False
+    weekly_top: int = 0
 
     @classmethod
     def read(cls, item):
@@ -129,8 +134,10 @@ class Track:
     def options(self, activity_type, large_logo_tooltip=True):
         result = {"activity_type": activity_type, "details": self.title}
         if self.artist:
-            result["state"] = (clean_text(self.artist, 128 - len(TOP_ARTIST_SUFFIX)) + TOP_ARTIST_SUFFIX
-                               if self.weekly_top else self.artist)
+            suffix = weekly_artist_suffix(self.weekly_top)
+            result["state"] = clean_text(self.artist, 128 - len(suffix)) + suffix
+            if suffix:
+                result["weekly_suffix"] = suffix
             if self.artist_url:
                 result["state_url"] = self.artist_url
         if self.url:
@@ -230,11 +237,28 @@ class WeeklyArtists:
         self.path = Path(path) if path is not None else None
         self.today = today
         self.weeks = {}
+        self.winners = {}
         if self.path is not None:
             try:
                 raw = json.loads(self.path.read_text(encoding="utf-8"))
                 if isinstance(raw, dict):
-                    for week, artists in raw.items():
+                    # v2.6.0 stored the weeks directly at the root.
+                    if raw.get("version") == 2:
+                        counts_data = raw.get("weeks", {})
+                        winners_data = raw.get("winners", {})
+                    else:
+                        counts_data, winners_data = raw, {}
+                    if isinstance(winners_data, dict):
+                        for week, artist in winners_data.items():
+                            try:
+                                day = date.fromisoformat(week)
+                            except ValueError:
+                                continue
+                            if day.weekday() == 0 and artist_key(artist):
+                                self.winners[day.isoformat()] = artist_key(artist)
+                    if not isinstance(counts_data, dict):
+                        counts_data = {}
+                    for week, artists in counts_data.items():
                         try:
                             day = date.fromisoformat(week)
                             if day.weekday() != 0 or not isinstance(artists, dict):
@@ -259,28 +283,60 @@ class WeeklyArtists:
         monday = week_start(self.today())
         current = monday.isoformat()
         previous = (monday - timedelta(days=7)).isoformat()
-        # Keep only the weeks needed to compute the weekly badge.
-        self.weeks = {w: counts for w, counts in self.weeks.items()
-                      if w in (current, previous)}
+        # Keep recent totals and archive only the winner of older weeks.
+        # An absent week remains absent: it breaks a winning streak.
+        for week, counts in list(self.weeks.items()):
+            if week < previous:
+                winner = self._winner_of(counts)
+                if winner:
+                    self.winners[week] = winner
+                del self.weeks[week]
         counts = self.weeks.setdefault(current, {})
         counts[key] = counts.get(key, 0) + 1
         if self.path is not None:
             temp = self.path.with_suffix(".tmp")
             try:
-                temp.write_text(json.dumps(self.weeks, ensure_ascii=False), encoding="utf-8")
+                temp.write_text(json.dumps({"version": 2, "weeks": self.weeks,
+                                            "winners": self.winners}, ensure_ascii=False), encoding="utf-8")
                 os.replace(temp, self.path)
             except OSError as exc:
                 print(f"[Weekly] Could not save artist counts: {exc}", flush=True)
         return True
 
-    def winner(self):
-        previous = (week_start(self.today()) - timedelta(days=7)).isoformat()
-        counts = self.weeks.get(previous, {})
+    @staticmethod
+    def _winner_of(counts):
         # Deterministic winner when play counts tie.
         return min(counts, key=lambda key: (-counts[key], key)) if counts else None
 
+    def _winner_for(self, monday):
+        week = monday.isoformat()
+        if week in self.weeks:
+            return self._winner_of(self.weeks[week])
+        return self.winners.get(week)
+
+    def champion(self):
+        """Previous completed week's winner and consecutive winning weeks."""
+        monday = week_start(self.today()) - timedelta(days=7)
+        winner = self._winner_for(monday)
+        if not winner:
+            return None, 0
+        weeks = 1
+        while monday.toordinal() > 7:
+            monday -= timedelta(days=7)
+            if self._winner_for(monday) != winner:
+                break
+            weeks += 1
+        return winner, weeks
+
+    def winner(self):
+        return self.champion()[0]
+
+    def streak_for(self, artist):
+        winner, weeks = self.champion()
+        return weeks if winner and artist_key(artist) == winner else 0
+
     def is_top(self, artist):
-        return bool(artist) and artist_key(artist) == self.winner()
+        return self.streak_for(artist) > 0
 
 
 class RepeatStreak:
@@ -404,7 +460,7 @@ class MediaStore:
             self._prune(now)
             track = max(self.sources.values(), key=lambda x: x.received, default=None)
             if track:
-                return replace(track, weekly_top=self.weekly.is_top(track.artist))
+                return replace(track, weekly_top=self.weekly.streak_for(track.artist))
             paused = max((p for p in self.paused.values() if now - p.paused_at < PAUSE_LIMIT),
                          key=lambda p: p.paused_at, default=None)
             if paused:
@@ -649,9 +705,10 @@ class DirectRPC:
             if self.client_kind == "classic":
                 suffix = " · " + repeat_text
                 state = activity.get("state", "")
-                if state.endswith(TOP_ARTIST_SUFFIX):
-                    suffix = TOP_ARTIST_SUFFIX + suffix
-                    state = state.removesuffix(TOP_ARTIST_SUFFIX)
+                weekly_suffix = options.get("weekly_suffix", "")
+                if weekly_suffix and state.endswith(weekly_suffix):
+                    suffix = weekly_suffix + suffix
+                    state = state.removesuffix(weekly_suffix)
                 artist = clean_text(state, 128 - len(suffix))
                 activity["state"] = artist + suffix if artist else repeat_text
             else:
@@ -706,7 +763,7 @@ def main():
         return
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    print("SavageCloud v2.6 | Waiting for SoundCloud and Discord...\n[Bridge] 127.0.0.1:18745 ready", flush=True)
+    print("SavageCloud v2.6.1 | Waiting for SoundCloud and Discord...\n[Bridge] 127.0.0.1:18745 ready", flush=True)
     rpc = None
     published = None
     force_sync = False

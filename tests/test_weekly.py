@@ -1,5 +1,5 @@
 from dataclasses import replace
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -40,6 +40,79 @@ class WeeklyTests(unittest.TestCase):
         loaded = main.WeeklyArtists(self.path, lambda: self.day)
         self.assertEqual(loaded.winner(), "alpha")
         self.assertEqual(loaded.weeks["2026-12-21"], {"alpha": 1, "zulu": 1})
+
+    def test_midnight_and_partial_install_week(self):
+        # Install midweek: even a partial first calendar week counts.
+        moment = datetime(2026, 12, 23, 14, 30)
+        stats = main.WeeklyArtists(self.path, lambda: moment.date())
+        stats.record("Radik")
+        moment = datetime(2026, 12, 27, 23, 59, 59)
+        stats.record("Radik")
+        self.assertEqual(stats.champion(), (None, 0))
+        moment = datetime(2026, 12, 28, 0, 0, 0)
+        self.assertEqual(stats.champion(), ("radik", 1))
+        stats.record("other")
+        stats.record("other")
+        stats.record("other")
+        self.assertEqual(stats.champion(), ("radik", 1))
+        moment = datetime(2027, 1, 4, 0, 0, 0)
+        self.assertEqual(stats.champion(), ("other", 1))
+
+    def test_consecutive_weeks_restart_and_new_winner(self):
+        for day, expected in ((date(2026,12,21), 0), (date(2026,12,28), 1),
+                              (date(2027,1,4), 2), (date(2027,1,11), 3)):
+            self.day = day
+            self.stats = main.WeeklyArtists(self.path, lambda: self.day)
+            self.assertEqual(self.stats.streak_for("rAdIk"), expected)
+            self.stats.record("RADIK")
+            self.stats.record("radik")
+            self.stats.record("Other")
+            # Do not include the week in progress.
+            self.assertEqual(self.stats.streak_for("Radik"), expected)
+        self.assertEqual(self.stats.winners["2026-12-21"], "radik")
+        self.day = date(2027,1,18)
+        self.assertEqual(self.stats.champion(), ("radik", 4))
+        for _ in range(3):
+            self.stats.record("Other")
+        self.day = date(2027,1,25)
+        self.assertEqual(self.stats.champion(), ("other", 1))
+        # A full week without plays breaks the streak.
+        self.day = date(2027,2,1)
+        self.assertEqual(self.stats.champion(), (None, 0))
+        self.stats.record("Other")
+        self.day = date(2027,2,8)
+        self.assertEqual(self.stats.champion(), ("other", 1))
+
+    def test_legacy_migration(self):
+        self.path.write_text('{"2026-12-21":{"Radik":3,"radik":2},"2026-12-28":{"radik":4}}',
+                             encoding="utf-8")
+        self.day = date(2027,1,4)
+        stats = main.WeeklyArtists(self.path, lambda: self.day)
+        self.assertEqual(stats.champion(), ("radik", 2))
+        stats.record("radik")
+        loaded = main.WeeklyArtists(self.path, lambda: self.day)
+        self.assertEqual(loaded.champion(), ("radik", 2))
+        self.assertEqual(loaded.winners, {"2026-12-21":"radik"})
+        self.day = date(2027,1,11)
+        self.assertEqual(loaded.champion(), ("radik", 3))
+
+    def test_streak_payload_and_limits(self):
+        track = main.Track.read(dict(playing=True, title="Song", artist="radik",
+            artwork="https://i1.sndcdn.com/cover.jpg", duration=100, position=50))
+        top = replace(track, weekly_top=2, repeat_count=4)
+        self.assertTrue(main.changed(replace(top, weekly_top=1), top))
+        rpc = main.DirectRPC(main.CLIENT_ID)
+        try:
+            rpc.client_kind = "phoenix"
+            payload = rpc.build_activity(top.options(2, False))
+            self.assertEqual(payload["state"], "radik • #1 for 2 weeks")
+            self.assertEqual(payload["assets"]["large_text"], "×4 on repeat")
+            rpc.client_kind = "classic"
+            payload = rpc.build_activity(replace(top, artist="A"*128).options(2, True))
+            self.assertLessEqual(len(payload["state"]), 128)
+            self.assertTrue(payload["state"].endswith(" • #1 for 2 weeks · ×4 on repeat"))
+        finally:
+            rpc.close()
 
     def test_play_count_and_badge(self):
         store = main.MediaStore(self.stats)

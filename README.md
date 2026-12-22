@@ -1,7 +1,7 @@
 # SavageCloud — SoundCloud Rich Presence
 [Download the latest release](https://github.com/95savage/SavageCloud/releases/latest)
 
-Show what you are listening to on SoundCloud in Discord. SavageCloud v2.6 targets the Windows desktop Discord client (classic and Phoenix), normal SoundCloud tabs and installed SoundCloud web apps (PWAs). It runs on demand, with no permanent service or Windows startup entry. Setup installs only the files it needs in `%LOCALAPPDATA%\SavageCloud`, allowing you to remove the original download.
+Show what you are listening to on SoundCloud in Discord. SavageCloud v2.6.1 targets the Windows desktop Discord client (classic and Phoenix), normal SoundCloud tabs and installed SoundCloud web apps (PWAs). It runs on demand, with no permanent service or Windows startup entry. Setup installs only the files it needs in `%LOCALAPPDATA%\SavageCloud`, allowing you to remove the original download.
 
 ## Features
 
@@ -9,7 +9,7 @@ Show what you are listening to on SoundCloud in Discord. SavageCloud v2.6 target
 - Click the track cover to open the song; click the small SavageCloud logo to visit this repository.
 - When paused (up to 10 minutes) or exploring SoundCloud, click the large SavageCloud logo or the SavageCloud title to visit this repository.
 - Consecutive plays of the same track are counted from observed progress. Starting on play 3, SavageCloud displays `×3 on repeat`, then `×4 on repeat`, etc. Changing tracks resets the streak; pausing does not. On Phoenix the count is sent as the cover caption (which can render beneath the artist); on classic Discord it is appended to the artist because there is no independent third text field. A replay requires observed progress through most of the previous play and a near-end to near-start transition; rapid scrubbing is not counted as a normal replay. Counts are per SoundCloud tab and last for that session.
-- **Weekly top artist:** plays are counted locally from Monday through Sunday, using your PC’s local date. The next week, the previous week’s most-played artist receives the suffix `• #1 last week` whenever you play their tracks, alongside the existing repeat counter. Names are case-insensitive (e.g. Radik and radik). A play qualifies after 30 seconds of observed forward playback, or half of a track shorter than 60 seconds; pause, seeks and repeated snapshots do not add plays. Verified replays can qualify again. A tie is resolved alphabetically by normalized artist name. No badge is shown if the previous week had no recorded plays. Tracking starts with this update.
+- **Weekly top artist:** plays are counted locally in calendar weeks using your PC’s local date, beginning with your first qualifying play after installation. Every Monday at 00:00, the previous week ends and the new week begins. The previous completed week’s most-played artist receives the suffix `• #1 last week` while you play their tracks. If the same artist wins consecutive completed weeks, the badge grows to `• #1 for 2 weeks`, `• #1 for 3 weeks`, etc. A different winner starts a new streak. The current week’s plays cannot change the displayed winner until the next Monday. A week with no qualifying plays breaks the streak. The existing track repeat counter is independent. Names are case-insensitive (e.g. Radik and radik). A play qualifies after 30 seconds of observed forward playback, or half of a track shorter than 60 seconds; pause, seeks and repeated snapshots do not add plays. Verified replays can qualify again. A tie is resolved alphabetically by normalized artist name. No badge is shown if the previous week had no recorded plays. A play is assigned to the week in which it qualifies; a track already counted before midnight is not counted again simply because Monday begins. Existing v2.6.0 counts are migrated automatically (older weeks already discarded by that version cannot be recovered).
 - A **Download SavageCloud** button on every activity links to the latest release. Depending on Discord client/version the button may appear only in the full profile; older RPC clients may reject it.
 - Preserves the session timer, clears activity when the last SoundCloud tab closes, and reconnects if Discord restarts.
 - Classic Discord receives the large-logo tooltip; Phoenix and unidentified clients use a compact layout by default because Phoenix can render that tooltip as a duplicate third line. The small logo always includes hover text in the full payload.
@@ -19,7 +19,7 @@ Show what you are listening to on SoundCloud in Discord. SavageCloud v2.6 target
 
 - Windows 10 or 11.
 - [Python 3.14 for Windows](https://www.python.org/downloads/), with the Python launcher (`py`).
-- A logged-in **desktop Discord app** (the Discord web client cannot receive local RPC). Official Discord is the primary protocol target; Phoenix is supported via compatibility mode. End-to-end validation on Windows is still needed for v2.6.
+- A logged-in **desktop Discord app** (the Discord web client cannot receive local RPC). Official Discord is the primary protocol target; Phoenix is supported via compatibility mode. End-to-end validation on Windows is still needed for v2.6.1.
 - A supported browser and the SavageCloud extension in the same profile where SoundCloud runs.
 
 ## Install (once)
@@ -74,7 +74,7 @@ The `"large_logo_tooltip": "auto"` setting enables the tooltip on classic and su
 
 ## Privacy
 
-Playback metadata is read only on SoundCloud pages and sent to a local Python bridge on 127.0.0.1. Discord receives the activity through its local IPC connection. No credentials are needed. The fixed bridge header is a public local protocol marker, not a secret or protection against programs running on the same PC. Debug logs may contain track names, so review them before sharing. Weekly artist names and play totals are stored only locally in `weekly_artists.json` alongside the installed runtime; only the previous week’s winning badge is included in presence when applicable. The file is excluded from Git and retained during upgrades. Delete it with SoundCloud closed to reset weekly statistics.
+Playback metadata is read only on SoundCloud pages and sent to a local Python bridge on 127.0.0.1. Discord receives the activity through its local IPC connection. No credentials are needed. The fixed bridge header is a public local protocol marker, not a secret or protection against programs running on the same PC. Debug logs may contain track names, so review them before sharing. Recent weekly play totals and older weekly winner names are stored only locally in `weekly_artists.json` alongside the installed runtime; only the previous week’s winning badge and consecutive-week count are included in presence when applicable. The file is excluded from Git and retained during upgrades. Delete it with SoundCloud closed to reset weekly statistics.
 
 ## Uninstall
 
