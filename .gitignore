@@ -5,3 +5,5 @@ native_host.json
 native_host_firefox.json
 stop.request
 .env
+weekly_artists.json
+weekly_artists.tmp

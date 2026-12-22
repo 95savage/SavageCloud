@@ -13,6 +13,8 @@ import math
 import threading
 import time
 from dataclasses import dataclass, replace
+from datetime import date, timedelta
+import unicodedata
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit, urlunsplit
 
@@ -21,6 +23,8 @@ PROJECT_URL = "https://github.com/95savage/SavageCloud"
 DOWNLOAD_URL = PROJECT_URL + "/releases/latest"
 DOWNLOAD_LABEL = "Download SavageCloud"
 SETTINGS_PATH = Path(__file__).resolve().with_name("settings.json")
+WEEKLY_PATH = SETTINGS_PATH.with_name("weekly_artists.json")
+TOP_ARTIST_SUFFIX = " • #1 last week"
 HOST, PORT = "127.0.0.1", 18745
 BRIDGE_KEY = "sc-9ef147c78f594b6cb673ab4034d1aa49"
 SMALL_IMAGE = "savagecloud_logo"
@@ -93,6 +97,7 @@ class Track:
     received: float
     wall_time: float
     repeat_count: int = 1
+    weekly_top: bool = False
 
     @classmethod
     def read(cls, item):
@@ -115,7 +120,7 @@ class Track:
 
     @property
     def identity(self):
-        return self.url, self.title, self.artist, self.artist_url, self.artwork, self.duration, self.repeat_count
+        return self.url, self.title, self.artist, self.artist_url, self.artwork, self.duration, self.repeat_count, self.weekly_top
 
     @property
     def start(self):
@@ -124,7 +129,8 @@ class Track:
     def options(self, activity_type, large_logo_tooltip=True):
         result = {"activity_type": activity_type, "details": self.title}
         if self.artist:
-            result["state"] = self.artist
+            result["state"] = (clean_text(self.artist, 128 - len(TOP_ARTIST_SUFFIX)) + TOP_ARTIST_SUFFIX
+                               if self.weekly_top else self.artist)
             if self.artist_url:
                 result["state_url"] = self.artist_url
         if self.url:
@@ -209,6 +215,74 @@ def same_song(a, b):
     return (a.title, a.artist) == (b.title, b.artist)
 
 
+def artist_key(name):
+    # Compare display names, not uploader URLs: case variants are one artist.
+    return unicodedata.normalize("NFC", clean_text(name)).casefold()
+
+
+def week_start(day):
+    return day - timedelta(days=day.weekday())
+
+
+class WeeklyArtists:
+    """Local weekly counts; no network, account credentials or track history."""
+    def __init__(self, path=None, today=date.today):
+        self.path = Path(path) if path is not None else None
+        self.today = today
+        self.weeks = {}
+        if self.path is not None:
+            try:
+                raw = json.loads(self.path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    for week, artists in raw.items():
+                        try:
+                            day = date.fromisoformat(week)
+                            if day.weekday() != 0 or not isinstance(artists, dict):
+                                continue
+                        except ValueError:
+                            continue
+                        counts = {}
+                        for name, count in artists.items():
+                            key = artist_key(name)
+                            if key and type(count) is int and count > 0:
+                                counts[key] = counts.get(key, 0) + count
+                        self.weeks[day.isoformat()] = counts
+            except FileNotFoundError:
+                pass
+            except (OSError, ValueError):
+                print("[Weekly] Could not read saved artist counts.", flush=True)
+
+    def record(self, artist):
+        key = artist_key(artist)
+        if not key:
+            return False
+        monday = week_start(self.today())
+        current = monday.isoformat()
+        previous = (monday - timedelta(days=7)).isoformat()
+        # Keep only the weeks needed to compute the weekly badge.
+        self.weeks = {w: counts for w, counts in self.weeks.items()
+                      if w in (current, previous)}
+        counts = self.weeks.setdefault(current, {})
+        counts[key] = counts.get(key, 0) + 1
+        if self.path is not None:
+            temp = self.path.with_suffix(".tmp")
+            try:
+                temp.write_text(json.dumps(self.weeks, ensure_ascii=False), encoding="utf-8")
+                os.replace(temp, self.path)
+            except OSError as exc:
+                print(f"[Weekly] Could not save artist counts: {exc}", flush=True)
+        return True
+
+    def winner(self):
+        previous = (week_start(self.today()) - timedelta(days=7)).isoformat()
+        counts = self.weeks.get(previous, {})
+        # Deterministic winner when play counts tie.
+        return min(counts, key=lambda key: (-counts[key], key)) if counts else None
+
+    def is_top(self, artist):
+        return bool(artist) and artist_key(artist) == self.winner()
+
+
 class RepeatStreak:
     """Count successive plays from observed playback, not repeated heartbeats."""
     def __init__(self):
@@ -216,12 +290,14 @@ class RepeatStreak:
         self.count = 1
         self.covered = 0.0
         self.paused = False
+        self.weekly_counted = False
 
     def observe(self, track):
         prev = self.last
         if prev is None or not same_song(prev, track):
             self.count = 1
             self.covered = 0.0
+            self.weekly_counted = False
         elif (prev.position is not None and track.position is not None
               and prev.duration is not None and track.duration is not None
               and abs(prev.duration - track.duration) <= 3):
@@ -238,6 +314,7 @@ class RepeatStreak:
                 # This avoids counting a typical seek-to-end/seek-to-start.
                 if self.covered >= duration * 0.65:
                     self.count += 1
+                    self.weekly_counted = False
                 self.covered = track.position if track.position <= edge else 0.0
             elif delta > 0:
                 plausible = (3.0 if self.paused else elapsed * 1.5 + 2.0)
@@ -257,7 +334,8 @@ class RepeatStreak:
 
 
 class MediaStore:
-    def __init__(self):
+    def __init__(self, weekly=None):
+        self.weekly = weekly if weekly is not None else WeeklyArtists()
         self.lock = threading.Lock()
         self.sources = {}
         self.open_sources = {}
@@ -303,7 +381,13 @@ class MediaStore:
             if item.get("event") == "lease":
                 return
             if track:
-                track = self.repeats.setdefault(source, RepeatStreak()).observe(track)
+                streak = self.repeats.setdefault(source, RepeatStreak())
+                track = streak.observe(track)
+                # Count once per observed play, after at least 30 seconds of
+                # real progress (half the duration for tracks under a minute).
+                if (not streak.weekly_counted and track.duration
+                        and streak.covered >= min(30.0, track.duration / 2)):
+                    streak.weekly_counted = self.weekly.record(track.artist)
                 self.sources[source] = track
                 self.last_played[source] = track
                 self.paused.pop(source, None)
@@ -320,7 +404,7 @@ class MediaStore:
             self._prune(now)
             track = max(self.sources.values(), key=lambda x: x.received, default=None)
             if track:
-                return track
+                return replace(track, weekly_top=self.weekly.is_top(track.artist))
             paused = max((p for p in self.paused.values() if now - p.paused_at < PAUSE_LIMIT),
                          key=lambda p: p.paused_at, default=None)
             if paused:
@@ -330,7 +414,7 @@ class MediaStore:
             return None
 
 
-store = MediaStore()
+store = MediaStore(WeeklyArtists(WEEKLY_PATH))
 bridge_states = {}
 bridge_lock = threading.Lock()
 
@@ -564,7 +648,11 @@ class DirectRPC:
         if repeat_text:
             if self.client_kind == "classic":
                 suffix = " · " + repeat_text
-                artist = clean_text(activity.get("state"), 128 - len(suffix))
+                state = activity.get("state", "")
+                if state.endswith(TOP_ARTIST_SUFFIX):
+                    suffix = TOP_ARTIST_SUFFIX + suffix
+                    state = state.removesuffix(TOP_ARTIST_SUFFIX)
+                artist = clean_text(state, 128 - len(suffix))
                 activity["state"] = artist + suffix if artist else repeat_text
             else:
                 # Phoenix renders this asset caption below the artist. On
@@ -618,7 +706,7 @@ def main():
         return
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    print("SavageCloud v2.5 | Waiting for SoundCloud and Discord...\n[Bridge] 127.0.0.1:18745 ready", flush=True)
+    print("SavageCloud v2.6 | Waiting for SoundCloud and Discord...\n[Bridge] 127.0.0.1:18745 ready", flush=True)
     rpc = None
     published = None
     force_sync = False
