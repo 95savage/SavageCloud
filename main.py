@@ -10,6 +10,7 @@ import uuid
 import hmac
 import json
 import math
+import re
 import threading
 import time
 from dataclasses import dataclass, replace
@@ -227,6 +228,24 @@ def artist_key(name):
     return unicodedata.normalize("NFC", clean_text(name)).casefold()
 
 
+# SoundCloud often lists multiple artists in its display-name field.
+# Split separators, not arbitrary substrings (e.g. "x" inside a name).
+ARTIST_SEPARATOR = re.compile(
+    r"\s*[,;]\s*|\s+(?:&|x|×|\+|feat\.?|ft\.?|featuring)\s+",
+    re.IGNORECASE,
+)
+
+
+def artist_keys(name):
+    if not isinstance(name, str):
+        return ()
+    # Parenthetical feature credits are also common, e.g. "A (feat. B)".
+    name = re.sub(r"\s*\((?:feat\.?|ft\.?|featuring)\s+([^()]*)\)", r", \1",
+                  name, flags=re.IGNORECASE)
+    return tuple(dict.fromkeys(key for part in ARTIST_SEPARATOR.split(name)
+                               if (key := artist_key(part))))
+
+
 def week_start(day):
     return day - timedelta(days=day.weekday())
 
@@ -243,7 +262,7 @@ class WeeklyArtists:
                 raw = json.loads(self.path.read_text(encoding="utf-8"))
                 if isinstance(raw, dict):
                     # v2.6.0 stored the weeks directly at the root.
-                    if raw.get("version") == 2:
+                    if raw.get("version") in (2, 3):
                         counts_data = raw.get("weeks", {})
                         winners_data = raw.get("winners", {})
                     else:
@@ -267,18 +286,24 @@ class WeeklyArtists:
                             continue
                         counts = {}
                         for name, count in artists.items():
-                            key = artist_key(name)
-                            if key and type(count) is int and count > 0:
-                                counts[key] = counts.get(key, 0) + count
+                            keys = (artist_key(name),) if raw.get("version") == 3 else artist_keys(name)
+                            if type(count) is int and count > 0:
+                                for key in keys:
+                                    if key:
+                                        counts[key] = counts.get(key, 0) + count
                         self.weeks[day.isoformat()] = counts
+                    # Persist the migrated totals immediately. Archived winner
+                    # names are preserved; their original counts no longer exist.
+                    if raw.get("version") != 3:
+                        self._save()
             except FileNotFoundError:
                 pass
             except (OSError, ValueError):
                 print("[Weekly] Could not read saved artist counts.", flush=True)
 
     def record(self, artist):
-        key = artist_key(artist)
-        if not key:
+        keys = artist_keys(artist)
+        if not keys:
             return False
         monday = week_start(self.today())
         current = monday.isoformat()
@@ -292,16 +317,20 @@ class WeeklyArtists:
                     self.winners[week] = winner
                 del self.weeks[week]
         counts = self.weeks.setdefault(current, {})
-        counts[key] = counts.get(key, 0) + 1
+        for key in keys:
+            counts[key] = counts.get(key, 0) + 1
+        self._save()
+        return True
+
+    def _save(self):
         if self.path is not None:
             temp = self.path.with_suffix(".tmp")
             try:
-                temp.write_text(json.dumps({"version": 2, "weeks": self.weeks,
+                temp.write_text(json.dumps({"version": 3, "weeks": self.weeks,
                                             "winners": self.winners}, ensure_ascii=False), encoding="utf-8")
                 os.replace(temp, self.path)
             except OSError as exc:
                 print(f"[Weekly] Could not save artist counts: {exc}", flush=True)
-        return True
 
     @staticmethod
     def _winner_of(counts):
@@ -333,7 +362,7 @@ class WeeklyArtists:
 
     def streak_for(self, artist):
         winner, weeks = self.champion()
-        return weeks if winner and artist_key(artist) == winner else 0
+        return weeks if winner and winner in artist_keys(artist) else 0
 
     def is_top(self, artist):
         return self.streak_for(artist) > 0
@@ -763,7 +792,7 @@ def main():
         return
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    print("SavageCloud v2.6.1 | Waiting for SoundCloud and Discord...\n[Bridge] 127.0.0.1:18745 ready", flush=True)
+    print("SavageCloud v2.6.2 | Waiting for SoundCloud and Discord...\n[Bridge] 127.0.0.1:18745 ready", flush=True)
     rpc = None
     published = None
     force_sync = False

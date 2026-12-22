@@ -4,6 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 import unittest
+import json
 import main
 
 
@@ -95,6 +96,58 @@ class WeeklyTests(unittest.TestCase):
         self.assertEqual(loaded.winners, {"2026-12-21":"radik"})
         self.day = date(2027,1,11)
         self.assertEqual(loaded.champion(), ("radik", 3))
+
+    def test_collab_artist_parsing_and_deduplication(self):
+        for name in ("niq , Radik", "niq & Radik", "niq x Radik",
+                     "niq feat. Radik", "niq (feat. Radik)", "niq;Radik",
+                     "niq + Radik", "niq × Radik", "niq ft Radik"):
+            self.assertEqual(main.artist_keys(name), ("niq", "radik"))
+        self.assertEqual(main.artist_keys("Xavier, Radik, RADIK, Niq"), ("xavier", "radik", "niq"))
+        self.assertEqual(main.artist_keys("AC/DC"), ("ac/dc",))
+        self.assertEqual(main.artist_keys(""), ())
+        self.stats.record("niq, Radik, radik")
+        self.stats.record("Radik")
+        self.assertEqual(self.stats.weeks["2026-12-21"], {"niq":1,"radik":2})
+        self.day = date(2026,12,28)
+        self.assertEqual(self.stats.streak_for("niq, RADIK"), 1)
+        self.assertEqual(self.stats.streak_for("niq"), 0)
+
+    def test_collaboration_migration_v1_and_v2(self):
+        counts = {"2026-12-21":{"niq , Radik":4,"radik":6,
+                                "Radik, RADIK":2,"NIQ":1,"Other":3}}
+        expected = {"niq":5,"radik":12,"other":3}
+        for raw in (counts, {"version":2,"weeks":counts,"winners":{"2026-12-14":"radik"}}):
+            with self.subTest(raw=raw):
+                self.path.write_text(json.dumps(raw), encoding="utf-8")
+                self.day = date(2026,12,28)
+                loaded = main.WeeklyArtists(self.path, lambda: self.day)
+                self.assertEqual(loaded.weeks["2026-12-21"], expected)
+                self.assertEqual(loaded.winner(), "radik")
+                self.assertEqual(loaded.winners, raw.get("winners", {}))
+                saved = json.loads(self.path.read_text(encoding="utf-8"))
+                self.assertEqual(saved["version"], 3)
+                self.assertEqual(saved["weeks"]["2026-12-21"], expected)
+                # The migration must be idempotent across restart and new plays.
+                loaded = main.WeeklyArtists(self.path, lambda: self.day)
+                self.assertEqual(loaded.weeks["2026-12-21"], expected)
+                loaded.record("Radik, niq")
+                loaded = main.WeeklyArtists(self.path, lambda: self.day)
+                self.assertEqual(loaded.weeks["2026-12-21"], expected)
+                self.assertEqual(loaded.weeks["2026-12-28"], {"radik":1,"niq":1})
+
+    def test_collaboration_playback_and_badge(self):
+        self.stats.record("Radik")
+        self.day = date(2026,12,28)
+        store = main.MediaStore(self.stats)
+        for pos in range(0, 44, 2):
+            with patch.object(main.time, "monotonic", return_value=pos):
+                store.update("tab", dict(playing=True, title="2016", artist="niq , Radik",
+                    position=pos, duration=100, url="https://soundcloud.com/niq/2016"))
+                track = store.active()
+        self.assertEqual(self.stats.weeks["2026-12-28"], {"niq":1, "radik":1})
+        self.assertEqual(track.weekly_top, 1)
+        self.assertEqual(track.options(2)["state"], "niq , Radik • #1 last week")
+        self.assertEqual(track.options(2)["state_url"], "https://soundcloud.com/niq")
 
     def test_streak_payload_and_limits(self):
         track = main.Track.read(dict(playing=True, title="Song", artist="radik",
